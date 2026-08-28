@@ -151,7 +151,78 @@ e apri `http://localhost:8000/catalogo.html` nel browser.
 
 Per pubblicare: carica **tutto il contenuto** della cartella `web/` (`catalogo.html`, `catalogo.php`, `catalogo_bgg.json`, `catalogo-volpe.jpeg`) nella stessa cartella sul tuo hosting, sovrascrivendo i file precedenti. Il sito si apre da `catalogo.php`.
 
+## 7. Caricare in blocco la collezione su BGG
+
+`scripts/bgg_collection_upload.py` prende i giochi del catalogo (quelli con un `bgg_id` valido) e li aggiunge, come posseduti, alla tua collezione su BoardGameGeek. BGG non offre una API di scrittura affidabile, quindi lo script pilota il sito vero e proprio con un browser automatizzato (Playwright): fa login, legge cosa hai già in collezione per non ripetere i giochi già presenti, poi apre la scheda di ogni gioco mancante, spunta "own" e salva.
+
+### Preparazione (solo la prima volta)
+
+```bash
+pip install -r requirements.txt
+playwright install chromium
+```
+
+### Credenziali
+
+Lo script legge username e password da `bgg_credentials.env` nella cartella principale del progetto (file già escluso da git):
+
+```
+user: il-tuo-username-bgg
+password: la-tua-password-bgg
+```
+
+In alternativa: `--username`/`--password`, oppure le variabili d'ambiente `BGG_USERNAME`/`BGG_PASSWORD`.
+
+### Uso
+
+Prima di un giro reale, controlla sempre cosa verrebbe aggiunto senza scrivere nulla su BGG:
+
+```bash
+python3 scripts/bgg_collection_upload.py --dry-run
+```
+
+Poi prova su pochi giochi:
+
+```bash
+python3 scripts/bgg_collection_upload.py --limit 3
+```
+
+E infine il giro completo (richiede `--all`: senza `--dry-run`/`--limit`/`--all` lo script si rifiuta di partire, per non scrivere per errore su tutta la collezione):
+
+```bash
+python3 scripts/bgg_collection_upload.py --all
+```
+
+Puoi rilanciarlo tranquillamente in caso di interruzione: prima di aggiungere qualsiasi gioco, lo script rilegge la tua collezione attuale su BGG e salta quelli già presenti.
+
+| Opzione | Effetto | Default |
+|---|---|---|
+| `--dry-run` | mostra cosa verrebbe aggiunto/rimosso, senza scrivere su BGG | disattivo |
+| `--limit N` | aggiunge/rimuove solo i primi N giochi | tutti |
+| `--all` | conferma esplicita per il giro completo (senza `--limit`) | obbligatorio se non usi `--dry-run`/`--limit` |
+| `--remove-missing` | smarca come "non posseduto" su BGG i giochi non piu' nel catalogo | disattivo |
+
+### Smarcare i giochi non più posseduti
+
+Se togli un gioco da `legacy/Registro_giochi.xlsx` (e poi aggiorni il catalogo col Passo 1), quel gioco sparisce dal catalogo ma **resta marcato come posseduto su BGG** finché non lo smarchi esplicitamente. Per farlo:
+
+```bash
+python3 scripts/bgg_collection_upload.py --dry-run --remove-missing
+```
+
+mostra quali giochi verrebbero smarcati (posseduti su BGG ma non più nel catalogo), senza scrivere nulla. Poi, per farlo davvero:
+
+```bash
+python3 scripts/bgg_collection_upload.py --all --remove-missing
+```
+
+Nota: `--remove-missing` **toglie solo il flag "own"**, non elimina l'elemento dalla tua collezione BGG (rimane visibile con altri eventuali stati, es. "Prev. Owned").
+| `--delay SECONDI` | pausa base tra un'aggiunta e l'altra (con jitter) | `4.0` |
+| `--catalog-url URL` | catalogo da cui prendere i `bgg_id` | catalogo pubblicato su volpegiocosa.it |
+| `--credentials PATH` | file con user/password | `bgg_credentials.env` |
+| `--no-headless` | mostra la finestra del browser (utile per debug) | nascosta |
+
 ## Note
 
 - `legacy/` non va mai modificato dagli strumenti in questo repo: è il dato sorgente (il registro che compili) e il sito originale, tenuto come riferimento.
-- Non committare mai `API_token.md` con un token reale (è già in `.gitignore`).
+- Non committare mai `API_token.md` o `bgg_credentials.env` con dati reali (sono già in `.gitignore`).

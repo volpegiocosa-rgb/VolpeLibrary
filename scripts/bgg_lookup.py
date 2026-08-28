@@ -65,6 +65,7 @@ DEFAULT_XLSX_PATH = REPO_ROOT / "legacy" / "Registro_giochi.xlsx"
 DEFAULT_SHEET_NAME = "Tabella"
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "output" / "catalogo_bgg.json"
 DEFAULT_REQUEST_DELAY = 5.0  # secondi tra una scheda e l'altra, per rispettare i rate limit BGG
+DEFAULT_CATALOG_URL = "https://www.volpegiocosa.it/games-online/libreria/catalogo_bgg.json"
 
 
 def _jitter(seconds: float, spread: float) -> float:
@@ -393,6 +394,33 @@ def read_registro(
     return voci
 
 
+def _fetch_precedenti_da_url(url: str) -> list[dict]:
+    """Scarica il catalogo gia' pubblicato per usarlo come base per --resume.
+
+    Una sola richiesta GET, senza retry: e' un file statico su hosting
+    condiviso (Aruba), non l'API di BGG, quindi non ha senso ritentare a
+    oltranza ne' martellarlo.
+    """
+    try:
+        response = requests.get(
+            url,
+            headers={"User-Agent": "VolpeGiocosa-DataFetcher/1.0 (+https://volpegiocosa.it)"},
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        raise BggError(
+            f"Impossibile scaricare il catalogo pubblicato da {url}: {exc}"
+        ) from exc
+    if not response.ok:
+        raise BggError(
+            f"Il catalogo pubblicato ({url}) ha risposto con status {response.status_code}"
+        )
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise BggError(f"Il catalogo pubblicato ({url}) non e' JSON valido: {exc}") from exc
+
+
 def build_catalog(
     xlsx_path: Path,
     token: str,
@@ -401,23 +429,29 @@ def build_catalog(
     delay: float = DEFAULT_REQUEST_DELAY,
     limit: int | None = None,
     resume: bool = False,
+    catalog_url: str | None = None,
 ) -> list[dict]:
     """Legge il registro xlsx, interroga BGG per ogni gioco e scrive il JSON completo.
 
     Salva il JSON dopo ogni gioco elaborato, cosi' un'interruzione (rete, rate
     limit, Ctrl+C) non fa perdere il lavoro gia' fatto. Con --resume i giochi
-    gia' presenti in output_path e recuperati CON SUCCESSO vengono saltati;
-    quelli che in precedenza avevano dato errore (es. rate limit transitorio)
-    vengono invece ritentati.
+    gia' recuperati CON SUCCESSO vengono saltati; quelli che in precedenza
+    avevano dato errore (es. rate limit transitorio) vengono invece ritentati.
 
-    Il registro xlsx e' considerato la fonte di verita': con --resume (e
-    senza --limit, che darebbe solo una vista parziale) i record il cui
-    Gioco+Posizione non esiste piu' nel registro attuale vengono rimossi dal
-    JSON invece di restare come "fantasmi". Questo copre tre casi: gioco
-    eliminato dal registro (il record sparisce), gioco rinominato o spostato
-    di posizione (il vecchio record sparisce, ne viene creato uno nuovo con i
-    dati aggiornati), gioco aggiunto (nuovo record). I giochi invariati non
-    vengono ri-scaricati da BGG.
+    La base per --resume e' catalog_url quando presente (il catalogo gia'
+    pubblicato su volpegiocosa.it), altrimenti output_path se esiste. Usare il
+    catalogo pubblicato come default evita che un output locale incompleto o
+    stantio (es. da un run con --limit) faccia perdere lo stato del resume:
+    la fonte remota e' quella verificata "buona".
+
+    Il registro xlsx e' considerato la fonte di verita' su QUALI giochi
+    esistono: con --resume (e senza --limit, che darebbe solo una vista
+    parziale) i record il cui Gioco+Posizione non esiste piu' nel registro
+    attuale vengono rimossi dal JSON invece di restare come "fantasmi".
+    Questo copre tre casi: gioco eliminato dal registro (il record sparisce),
+    gioco rinominato o spostato di posizione (il vecchio record sparisce, ne
+    viene creato uno nuovo con i dati aggiornati), gioco aggiunto (nuovo
+    record). I giochi invariati non vengono ri-scaricati da BGG.
     """
     voci = read_registro(xlsx_path, sheet_name)
     if limit is not None:
@@ -430,9 +464,15 @@ def build_catalog(
 
     risultati: list[dict] = []
     gia_elaborati: set[tuple[str, str]] = set()
-    if resume and output_path.exists():
-        with open(output_path, encoding="utf-8") as f:
-            precedenti = json.load(f)
+    precedenti: list[dict] | None = None
+    if resume:
+        if catalog_url:
+            precedenti = _fetch_precedenti_da_url(catalog_url)
+            print(f"Ripresa da catalogo pubblicato: {catalog_url}", file=sys.stderr)
+        elif output_path.exists():
+            with open(output_path, encoding="utf-8") as f:
+                precedenti = json.load(f)
+    if precedenti is not None:
         da_ritentare = 0
         rimossi = 0
         for voce_salvata in precedenti:
@@ -595,7 +635,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Riprende un'elaborazione precedente saltando i giochi gia' in --output",
+        help="Riprende un'elaborazione precedente saltando i giochi gia' recuperati",
+    )
+    parser.add_argument(
+        "--catalog-url",
+        default=DEFAULT_CATALOG_URL,
+        help=(
+            "Con --resume, URL del catalogo gia' pubblicato da usare come base "
+            f"(default: {DEFAULT_CATALOG_URL}). Una stringa vuota ('') forza "
+            "l'uso del file locale --output invece del catalogo pubblicato."
+        ),
     )
     parser.add_argument(
         "--game",
@@ -637,6 +686,7 @@ def main(argv: list[str] | None = None) -> int:
             delay=args.delay,
             limit=args.limit,
             resume=args.resume,
+            catalog_url=args.catalog_url,
         )
     except BggError as exc:
         print(f"Errore: {exc}", file=sys.stderr)

@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 *:Zone.Identifier
 API_token.md
+bgg_credentials.env
 legacy/bgg_scraper_brute.py
